@@ -269,6 +269,10 @@ pttchrome.App.prototype.onConnect = function() {
     self.incrementCountToUpdatePushthread();
   }, 1000);
   this.view.resetCursorBlink();
+  this.connectedAt = Date.now();
+  clearTimeout(this.reconnectTimer);
+  var buf = this.buf;
+  if (buf.noKickOnce) setTimeout(function() { buf.noKickOnce = false; }, 30000);  // (no question about it came)
   if (this.alertBeforeUnload)   this.regExitAlert();
   if (typeof JJFrame !== 'undefined') JJFrame.onConnect();
 };
@@ -313,6 +317,51 @@ pttchrome.App.prototype.onClose = function() {
   $('#connectionAlert').show();
   this.updateTabIcon('disconnect');
   if (typeof JJFrame !== 'undefined') JJFrame.onClose();  // welcome screen off, light off
+  this.scheduleReconnect();
+};
+
+// The connection dropped (Wi-Fi, the relay, PTT busy on election night):
+// connected again by itself after 2 s, 4 s, 8 s ... a minute, the alert
+// counting down (its button still does it at once). Not after leaving on
+// purpose (再見 / 登出), an idle timeout or a refused login, and at most
+// RECONNECT_MAX times in RECONNECT_SPAN; the other login of the same account
+// is never kicked by it (TermBuf.noKickOnce). The app has its own (JJPtt).
+pttchrome.App.RECONNECT_WAITS = [2, 4, 8, 15, 30, 60];
+pttchrome.App.RECONNECT_MAX = 6;
+pttchrome.App.RECONNECT_SPAN = 10 * 60 * 1000;
+pttchrome.App.NO_RECONNECT = /再見|下次再來|期待您|登出|閒置|未動作|密碼不對|錯誤次數|帳號.*停權|系統過載|請稍後再來/;
+pttchrome.App.prototype.scheduleReconnect = function() {
+  if (lib.isApp && lib.isApp()) return;
+  var self = this, A = pttchrome.App;
+  clearTimeout(this.reconnectTimer);
+  var text = '';
+  try {
+    for (var r = 0; r < (this.buf.rows || 24); ++r) text += this.buf.getRowText(r, 0, this.buf.cols) + '\n';
+  } catch (e) {}
+  if (A.NO_RECONNECT.test(text)) return;
+  var now = Date.now();
+  this.reconnects = (this.reconnects || []).filter(function(t) { return now - t < A.RECONNECT_SPAN; });
+  if (this.reconnects.length >= A.RECONNECT_MAX) return;
+  var tries = this.reconnects.length;
+  var left = A.RECONNECT_WAITS[Math.min(tries, A.RECONNECT_WAITS.length - 1)];
+  var base = i18n('alert_connectionText');
+  var tick = function() {
+    if (self.connectState === 1 || $('#connectionAlert').css('display') === 'none') { self.reconnecting = false; return; }
+    if (left <= 0) {
+      self.reconnecting = false;
+      self.reconnects.push(Date.now());
+      self.buf.noKickOnce = true;
+      $('#connectionAlertText').text(base);
+      $('#connectionAlertReconnect').click();
+      return;
+    }
+    $('#connectionAlertText').text(i18n('alert_autoReconnect').replace('%s', left));
+    self.reconnecting = true;
+    if (typeof JJFrame !== 'undefined') JJFrame.tick();
+    left--;
+    self.reconnectTimer = setTimeout(tick, 1000);
+  };
+  tick();
 };
 
 pttchrome.App.prototype.sendData = function(str) {
@@ -1988,7 +2037,6 @@ pttchrome.App.prototype.setupContextMenus = function() {
   $('#cmenu_openUrlNewTab a').text(i18n('cmenu_openUrlNewTab'));
   $('#cmenu_copyLinkUrl a').text(i18n('cmenu_copyLinkUrl'));
   $('#cmenu_mouseBrowsing a').text(i18n('cmenu_mouseBrowsing'));
-  $('#cmenu_goToOtherSite a').text(i18n('cmenu_goToOtherSite'));
   $('#cmenu_showInputHelper a').text(i18n('cmenu_showInputHelper'));
   $('#cmenu_showLiveArticleHelper a').text(i18n('cmenu_showLiveArticleHelper'));
   $('#cmenu_addBlacklistUserId a').html(i18n('cmenu_addBlacklistUserId')+' <span id="cmenuAddBlacklistUserIdContent"></span>');
@@ -2028,9 +2076,6 @@ pttchrome.App.prototype.setupContextMenus = function() {
     },
     'cmenu_mouseBrowsing': function() { 
       self.switchMouseBrowsing(); 
-    },
-    'cmenu_goToOtherSite': function() { 
-      self.doGoToOtherSite(); 
     },
     'cmenu_showInputHelper': function() { 
       self.inputHelper.showHelper(); 
